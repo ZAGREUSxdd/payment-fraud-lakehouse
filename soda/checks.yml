@@ -1,0 +1,9 @@
+checks for silver_transactions:
+  - row_count > 0
+  - missing_count(transaction_id) = 0
+  - missing_count(user_id) = 0
+  - duplicate_count(transaction_id) = 0
+  - min(amount) > 0
+  - max(amount) <= 100000
+  - min(ip_risk_score) >= 0
+  - max(ip_risk_score) <= 1
