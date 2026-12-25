@@ -1,4 +1,4 @@
-# 🚚 Fleet Telemetry Lakehouse
+# 🛡️ Payment Fraud Detection Lakehouse
 
 ![Apache Kafka](https://img.shields.io/badge/Apache%20Kafka-231F20?style=flat-square&logo=apachekafka&logoColor=white)
 ![Apache Spark](https://img.shields.io/badge/Apache%20Spark-E25A1C?style=flat-square&logo=apachespark&logoColor=white)
@@ -6,38 +6,38 @@
 ![Docker](https://img.shields.io/badge/Docker-2496ED?style=flat-square&logo=docker&logoColor=white)
 ![Python](https://img.shields.io/badge/Python-3776AB?style=flat-square&logo=python&logoColor=white)
 
-> An end-to-end **Medallion Lakehouse** pipeline (`Bronze → Silver → Gold`) that ingests, cleans, validates, and aggregates delivery fleet GPS and vehicle telemetry—built for resilience, idempotency, and automated data quality.
+> A real-time and batch **Medallion Lakehouse** (`Bronze → Silver → Gold`) that ingests simulated payment transactions, flags high-risk activity using rule-based scoring, enforces **Soda Core** data quality gates, and computes daily fraud summaries.
 
 ---
 
 ## 🏗️ Architecture
 
 ```text
-[Telemetry Generator] ──▶ [Apache Kafka: fleet.telemetry.raw]
-                                  │
-                     ┌────────────┴────────────┐
-                     ▼                         ▼
-         [Spark Stream → Bronze]     [Dead-Letter Topic]
-         (Raw JSON + event_date)     (Malformed JSON/schema)
-                     │
-                     ▼
-        [Spark Batch → Silver]
-        (Deduplicated by event_id,
-         range-filtered, typed schema)
-                     │
-                     ▼
-       [Soda Core Quality Gate]
-       (Null, duplicate & range checks)
-                     │
-                     ▼
-         [Spark Batch → Gold]
-         (Daily vehicle health,
-          distance & delay metrics)
-                     │
-                     ▼
-        [Apache Airflow DAG]
-        (Scheduled runs + idempotent
-         backfills via logical date)
+[Transaction Generator] ──▶ [Apache Kafka: payments.transactions.raw]
+                                      │
+                         ┌────────────┴────────────┐
+                         ▼                         ▼
+             [Spark Stream → Bronze]     [Dead-Letter Topic]
+             (Raw JSON + event_date)     (Malformed JSON/schema)
+                         │
+                         ▼
+            [Spark Batch → Silver]
+            (Deduplicated by transaction_id,
+             validated ranges, risk_tier scoring)
+                         │
+                         ▼
+           [Soda Core Quality Gate]
+           (Null, duplicate & range checks)
+                         │
+                         ▼
+             [Spark Batch → Gold]
+             (Daily user/country volume,
+              high-risk counts & avg IP risk)
+                         │
+                         ▼
+            [Apache Airflow DAG]
+            (Scheduled runs + idempotent
+             backfills via logical date)
 ```
 
 ---
@@ -46,11 +46,10 @@
 
 | Feature | Description |
 | :--- | :--- |
-| **Fault-Tolerant Ingestion** | Simulates 5 delivery vehicles (`VEH-101` to `VEH-105`) emitting GPS, speed, engine temp, fuel %, and delay metrics. Injects **~12% late-arriving events** and **~8% corrupt JSON** isolated in `fleet.telemetry.dlq`. |
-| **Immutable Bronze Layer** | Spark Structured Streaming persists raw JSON alongside Kafka and ingestion timestamps in date-partitioned Parquet (`event_date=YYYY-MM-DD`). |
-| **Idempotent Silver & Gold** | Every batch job accepts `--target-date YYYY-MM-DD` and overwrites only that partition after deduplicating by `event_id`—making retries and backfills safe. |
-| **Automated Quality Gate** | Soda Core validates Silver (`row_count > 0`, zero null/duplicate IDs, valid physical ranges) as a circuit breaker before Gold aggregation runs. |
-| **Docker-Optimized Spark** | Pre-configured with `local[2]`, `2g` driver memory, and fail-fast S3A timeouts for reliable local execution. |
+| **Realistic Fraud Stream** | Generates normal, high-risk, late-arriving, and corrupt payment events across users, merchants, and channels (`CARD_ONLINE`, `CARD_POS`, `WALLET`), isolating bad payloads in `payments.transactions.dlq`. |
+| **Rule-Based Risk Scoring** | Parses raw Kafka JSON into strict schemas, deduplicates by `transaction_id`, and assigns `risk_tier` (`HIGH_RISK`, `MEDIUM_RISK`, `LOW_RISK`) from amount, IP risk score, 10-minute velocity, and foreign-transaction flags. |
+| **Data Quality Gate** | Soda Core validates Silver (`row_count > 0`, zero missing/duplicate IDs, valid amount & IP risk bounds) before Gold metrics are computed. |
+| **Idempotent Backfills** | Airflow passes `{{ ds }}` to every batch stage so re-running any historical date overwrites only that `event_date` partition without duplicating rows. |
 
 ---
 
@@ -70,24 +69,24 @@
 ## 📂 Project Structure
 
 ```text
-fleet-telemetry-lakehouse/
+payment-fraud-lakehouse/
 ├── docker-compose.yml
 ├── .env.example
 ├── .gitignore
 ├── generator/
 │   ├── Dockerfile
 │   ├── requirements.txt
-│   └── produce_telemetry.py
+│   └── produce_transactions.py
 ├── spark_jobs/
 │   ├── bronze_ingest.py
 │   ├── silver_transform.py
 │   ├── run_soda_check.py
-│   └── gold_aggregates.py
+│   └── gold_fraud_metrics.py
 ├── soda/
 │   ├── configuration.yml
 │   └── checks.yml
 └── dags/
-    └── fleet_lakehouse_dag.py
+    └── fraud_lakehouse_dag.py
 ```
 
 ---
@@ -100,8 +99,8 @@ fleet-telemetry-lakehouse/
 
 ### 1. Clone & Configure
 ```powershell
-git clone https://github.com/ZAGREUSxdd/fleet-telemetry-lakehouse.git
-cd fleet-telemetry-lakehouse
+git clone https://github.com/ZAGREUSxdd/payment-fraud-lakehouse.git
+cd payment-fraud-lakehouse
 cp .env.example .env
 ```
 
@@ -115,7 +114,7 @@ docker compose up -d --build
 | **Object Storage (RustFS)** | `http://localhost:9001` | `minioadmin` / `minioadmin123` |
 | **Airflow UI** | `http://localhost:8080` | `admin` / `admin` |
 
-### 3. Verify Live Telemetry
+### 3. Verify Live Transactions
 ```powershell
 docker compose logs --tail=15 generator
 ```
@@ -129,7 +128,7 @@ docker compose exec spark /opt/spark/bin/spark-submit `
   --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3,org.apache.hadoop:hadoop-aws:3.3.4 `
   /opt/spark/work-dir/spark_jobs/bronze_ingest.py --batch-seconds 15
 
-# 2. Silver: Clean, Filter & Deduplicate
+# 2. Silver: Validate, Score & Deduplicate
 docker compose exec spark /opt/spark/bin/spark-submit `
   --packages org.apache.hadoop:hadoop-aws:3.3.4 `
   /opt/spark/work-dir/spark_jobs/silver_transform.py --target-date $TODAY
@@ -139,10 +138,10 @@ docker compose exec spark /opt/spark/bin/spark-submit `
   --packages org.apache.hadoop:hadoop-aws:3.3.4 `
   /opt/spark/work-dir/spark_jobs/run_soda_check.py --target-date $TODAY
 
-# 4. Gold: Daily Vehicle & Route Metrics
+# 4. Gold: Daily Fraud Summaries
 docker compose exec spark /opt/spark/bin/spark-submit `
   --packages org.apache.hadoop:hadoop-aws:3.3.4 `
-  /opt/spark/work-dir/spark_jobs/gold_aggregates.py --target-date $TODAY
+  /opt/spark/work-dir/spark_jobs/gold_fraud_metrics.py --target-date $TODAY
 ```
 
 ### 5. Clean Up
